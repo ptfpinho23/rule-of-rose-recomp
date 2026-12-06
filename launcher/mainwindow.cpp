@@ -156,13 +156,19 @@ MainWindow::MainWindow(const QString &isoOverride, QWidget *parent) : QWidget(pa
     const int linkY = m_play->y() + (m_play->height() - controlsLink->height()) / 2 - 1;
     controlsLink->move(m_play->x() - 48 - controlsLink->width(), linkY);
     optionsLink->move(controlsLink->x() - 36 - optionsLink->width(), linkY);
+    // Cheats: in the title strip, left of the window buttons (the bottom band
+    // has no room beside a long disc name).
+    auto *cheatsLink = new LinkButton("Cheats", LinkButton::SmallCaps, this);
+    cheatsLink->move(minBtn->x() - 28 - cheatsLink->width(), (kStripH - cheatsLink->height()) / 2 + 1);
 
     // --- overlays -------------------------------------------------------------
     m_options = new Overlay("Options", buildOptions(), this);
     m_controls = new Overlay("Controls", buildControls(), this);
+    m_cheats = new Overlay("Cheats", buildCheats(), this);
     m_prepare = new Overlay("Preparing the game", buildPrepare(), this);
     connect(optionsLink, &QAbstractButton::clicked, m_options, &Overlay::open);
     connect(controlsLink, &QAbstractButton::clicked, m_controls, &Overlay::open);
+    connect(cheatsLink, &QAbstractButton::clicked, m_cheats, &Overlay::open);
 
     m_veil = new Veil(this);
     m_veil->raise();
@@ -279,6 +285,57 @@ QWidget *MainWindow::buildControls()
         map->setPlayStationNames(i == 1);
         QSettings().setValue("ui/pad_names", i ? "playstation" : "xbox");
     });
+    return root;
+}
+
+// The Cheats panel: Jennifer's running speed (--run-speed) and full speed
+// while the game loads (--load-turbo). Both off by default; saved to
+// QSettings here, turned into game switches by gameArguments().
+QWidget *MainWindow::buildCheats()
+{
+    const int w = 560, rowH = 46;
+    auto *root = new QWidget;
+    root->resize(w, 2 * rowH + 4 * 26 + 20);
+    const QFont labelFont = serif(19, Regular, 0.2);
+    auto row = [&](int i, const QString &text, QWidget *control) {
+        auto *l = makeLabel(root, labelFont, chalk);
+        l->setText(text);
+        l->adjustSize();
+        l->move(0, i * rowH + (rowH - l->height()) / 2 - 1);
+        control->setParent(root);
+        control->move(w - control->width(), i * rowH + (rowH - control->height()) / 2);
+        return l;
+    };
+    const QSettings s;
+
+    m_runSpeed = new Slider(100, 200, 100);
+    row(0, "Running speed", m_runSpeed);
+    m_runSpeed->move(w - 64 - m_runSpeed->width(), m_runSpeed->y());
+    auto *val = makeLabel(root, serif(17, SemiBold, 0.3), chalkDim);
+    val->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    val->setGeometry(w - 60, 0, 60, rowH - 2);
+    m_runSpeed->showValue(s.value("cheats/run_speed", 100).toInt());
+    val->setText(QString("%1%").arg(m_runSpeed->value()));
+    connect(m_runSpeed, &Slider::shown, this, [val](int v) { val->setText(QString("%1%").arg(v)); });
+    connect(m_runSpeed, &Slider::changed, this, [](int v) { QSettings().setValue("cheats/run_speed", v); });
+
+    m_loadTurbo = new Toggle;
+    row(1, "Faster loading", m_loadTurbo);
+    m_loadTurbo->setChecked(s.value("cheats/load_turbo", false).toBool());
+    connect(m_loadTurbo, &QAbstractButton::toggled, this,
+            [](bool on) { QSettings().setValue("cheats/load_turbo", on); });
+
+    const char *const help[] = {
+        "Running speed: how fast Jennifer runs, rested and tired. 100% is the original.",
+        "Faster loading: while the game reads from the disc it runs as fast as your PC",
+        "allows, showing fewer pictures. Off with frame rate above the game's own,",
+        "FSR 3.1 and DLSS. Music may skip during a load.",
+    };
+    for (int i = 0; i < 4; ++i) {
+        auto *l = makeLabel(root, serif(15, Regular, 0.2), chalkDim);
+        l->setGeometry(0, 2 * rowH + 12 + i * 26, w, 22);
+        setElided(l, help[i], Qt::ElideRight);
+    }
     return root;
 }
 
@@ -681,7 +738,10 @@ QString MainWindow::settingsLine() const
         .arg(s.contains("video/texture_filter") ? s.value("video/texture_filter").toString() + " (saved)"
                                                 : QString("auto (default)"))
         .arg(g_threads > 0 ? g_threads : QThread::idealThreadCount())
-        .arg(out.width()).arg(out.height());
+        .arg(out.width()).arg(out.height())
+        + QString("; cheats: running speed %1%, faster loading %2")
+              .arg(s.value("cheats/run_speed", 100).toInt())
+              .arg(s.value("cheats/load_turbo", false).toBool() ? "on" : "off");
 }
 
 // What applies depends on the renderer and the mode: fullscreen uses the
@@ -792,6 +852,10 @@ QStringList MainWindow::gameArguments() const
         args << "--pad" << kPadKinds[m_pad->current()];
     if (m_pad->current() != 3)
         opt("--pad-deadzone", m_deadzone->value(), 24);
+    if (m_runSpeed->value() != 100)
+        args << "--run-speed" << QString::number(m_runSpeed->value() / 100.0, 'f', 2);
+    if (m_loadTurbo->isChecked())
+        args << "--load-turbo" << "1";
     return args;
 }
 
@@ -819,7 +883,7 @@ void MainWindow::showEvent(QShowEvent *e)
 Overlay *MainWindow::openOverlay() const
 {
     return m_options->isOpen() ? m_options : m_controls->isOpen() ? m_controls
-           : m_prepare->isOpen() ? m_prepare : nullptr;
+           : m_cheats->isOpen() ? m_cheats : m_prepare->isOpen() ? m_prepare : nullptr;
 }
 
 void MainWindow::showPanel(const QString &name)
@@ -837,6 +901,8 @@ void MainWindow::showPanel(const QString &name)
         }
     } else if (name == "controls") {
         m_controls->open();
+    } else if (name == "cheats") {
+        m_cheats->open();
     }
 }
 

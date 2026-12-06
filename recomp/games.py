@@ -15,16 +15,18 @@ release/ror_build.py look their entries up here.
   fn_camera      the function that builds a camera (rt/wide.c hooks it)
   guard_band     address of the two floats holding the guard band's x limits (rt/wide.c)
   fn_vu1_upload  the function that sends the VU1 micro program (tools/vu1extract.py)
+  run_speed      two floats (1.0 in the executable): Jennifer's running speed, rested and tired
+                 (rt/video.c, --run-speed; the addresses of the PCSX2 "runs faster" patches)
 """
 import hashlib
 
 GAMES = [
     dict(key='pal', serial='SLES-54218', elf='SLES_542.18', region='Europe', video='PAL',
          sha256='71417965b8931cadcebc33f48439df3290822316e4c139d9c4c7a4b6d7fb7692',
-         fn_camera=0x228b80, guard_band=0x32a5e4, fn_vu1_upload=0x221000),
+         fn_camera=0x228b80, guard_band=0x32a5e4, fn_vu1_upload=0x221000, run_speed=0x3004a0),
     dict(key='ntsc', serial='SLUS-21448', elf='SLUS_214.48', region='USA', video='NTSC',
          sha256='262efe713ad2432d4e8b2122a5edae9302b7f9eb900537b76beae064a4a91af3',
-         fn_camera=0x226c58, guard_band=0x3035d4, fn_vu1_upload=0x21f0d8),
+         fn_camera=0x226c58, guard_band=0x3035d4, fn_vu1_upload=0x21f0d8, run_speed=0x2ea740),
 ]
 
 

@@ -41,6 +41,8 @@ static u64 pace_next;                    /* ideal time of the next emulated vbla
  * whole frames (gs_frameskip) so that game speed and sound stay right and only the picture rate drops.
  * Never in unpaced or headless runs, with frame interpolation or FSR 3.1 (they pair consecutive frames). */
 static int frameskip = 1;
+static float run_speed;                  /* --run-speed (cheats): 0 = the game's own speed */
+static int load_turbo;                   /* --load-turbo 1 (cheats): no pacing during loading pauses */
 #define FRAMESKIP_LATE_NS 6000000ll      /* ask for a skip when a vblank ends this far behind its time ... */
 #define FRAMESKIP_OK_NS 1000000ll        /* ... and stop asking once within this of it */
 static PostSettings post_cfg = { POST_FSR, 0, 60, 0, 0, 100, 100, 0 };
@@ -89,7 +91,78 @@ int video_option(const char *name, const char *value) {
         if (value && !strcmp(value, "off")) want_fg = 0; else if (value && !strcmp(value, "fsr")) want_fg = 1; else if (value && !strcmp(value, "dlss")) want_fg = 2; else return 0;
         return 1;
     }
+    if (!strcmp(name, "run-speed")) {             /* cheats: 1.0..3.0 times the running speed */
+        char *e; double v = value ? strtod(value, &e) : 0;
+        if (!value || !*value || *e || v < 1.0 || v > 3.0) return 0;
+        run_speed = v > 1.0005 ? (float)v : 0.0f; return 1;
+    }
+    if (!strcmp(name, "load-turbo")) {
+        if (!value || strlen(value) != 1 || (value[0] != '0' && value[0] != '1')) return 0;
+        load_turbo = value[0] - '0'; return 1;
+    }
     return post_set(&post_cfg, name, value);
+}
+
+/* ---- cheats (--run-speed, --load-turbo); both off by default, and then nothing here touches the game ----
+ *
+ * --run-speed X: Jennifer's running speed, rested and tired, are two floats in the game's data (ror_game.run_speed,
+ * 1.0 in the executable; the addresses of the PCSX2 "Jennifer runs faster" patches). They are written every vblank,
+ * as such a patch does. */
+static void cheat_run_speed(void) {
+    if (!run_speed || !ror_game.run_speed) return;
+    static int logged;
+    if (!logged) {
+        float a, b; memcpy(&a, gptr(ror_game.run_speed), 4); memcpy(&b, gptr(ror_game.run_speed + 4), 4);
+        rt_log("[cheats] running speed x%.2f (the game's own values: %.3f rested, %.3f tired)\n", run_speed, a, b);
+        logged = 1;
+    }
+    memcpy(gptr(ror_game.run_speed), &run_speed, 4);
+    memcpy(gptr(ror_game.run_speed + 4), &run_speed, 4);
+}
+/* --load-turbo 1: while the game reads a lot from the disc (a loading pause), it runs as fast as the machine allows
+ * instead of at 50 / 59.94 vblanks a second, and only every TURBO_SHOW_EVERY-th vblank is shown. On when more than
+ * TURBO_SECTORS sectors were read in the last TURBO_WINDOW vblanks (streamed sound reads far less), off TURBO_HOLD
+ * vblanks after that stops. Never while a movie plays (the MPEG decoder was busy in the last TURBO_MOVIE vblanks),
+ * never longer than TURBO_MAX_S seconds in one go, and never with frame interpolation or FSR 3.1 / DLSS.
+ * ROR_LOAD_TURBO_SECTORS / ROR_LOAD_TURBO_HOLD override the two thresholds. With --load-turbo the log has the disc
+ * reads of every second in which there were any (to tune them); ROR_LOAD_TURBO_LOG=1 logs every second, also without. */
+#define TURBO_WINDOW 25
+#define TURBO_MOVIE 50
+#define TURBO_MAX_S 30
+#define TURBO_SHOW_EVERY 4
+static int turbo_update(void) {
+    static int init, sectors_min = 256, hold = 25, log_reads, logged, on;
+    static u64 hist[TURBO_WINDOW], last_ipu, ipu_seen, last_burst, on_since, last_sec_sectors;
+    if (!init) {
+        const char *e;
+        if ((e = getenv("ROR_LOAD_TURBO_SECTORS")) && atoi(e) > 0) sectors_min = atoi(e);
+        if ((e = getenv("ROR_LOAD_TURBO_HOLD")) && atoi(e) >= 0) hold = atoi(e);
+        log_reads = getenv("ROR_LOAD_TURBO_LOG") != 0;
+        for (int i = 0; i < TURBO_WINDOW; i++) hist[i] = g_cd_sectors;
+        last_sec_sectors = g_cd_sectors;
+        init = 1;
+    }
+    u64 burst = g_cd_sectors - hist[frame_no % TURBO_WINDOW];
+    hist[frame_no % TURBO_WINDOW] = g_cd_sectors;
+    if (g_ipu_cmds != last_ipu) { last_ipu = g_ipu_cmds; ipu_seen = frame_no; }
+    int movie = ipu_seen && frame_no - ipu_seen < TURBO_MOVIE;
+    u64 hz = (VIDEO_HZ_NUM + VIDEO_HZ_DEN / 2) / VIDEO_HZ_DEN;
+    if ((log_reads || load_turbo) && frame_no % hz == 0 && (log_reads || g_cd_sectors != last_sec_sectors)) {
+        rt_log("[turbo] vblank %llu: %llu sectors read in the last second%s%s\n", (unsigned long long)frame_no,
+               (unsigned long long)(g_cd_sectors - last_sec_sectors), movie ? ", movie playing" : "", on ? ", turbo on" : "");
+        last_sec_sectors = g_cd_sectors;
+    }
+    if (burst >= (u64)sectors_min) last_burst = frame_no;
+    int want = load_turbo && win_open && !gpu_interp && !want_fsr3 && !no_sync && !movie && last_burst && frame_no - last_burst <= (u64)hold;
+    if (want && on && frame_no - on_since > TURBO_MAX_S * hz) want = 0;          /* too long: not a loading pause */
+    if (want && !on) {
+        on = 1; on_since = frame_no;
+        if (logged++ < 200 || log_reads) rt_log("[turbo] on at vblank %llu (%llu sectors read in the last %d vblanks)\n", (unsigned long long)frame_no, (unsigned long long)burst, TURBO_WINDOW);
+    } else if (!want && on && (burst < (u64)sectors_min || movie || !load_turbo)) {
+        on = 0;
+        if (logged++ < 200 || log_reads) rt_log("[turbo] off at vblank %llu, after %llu vblanks\n", (unsigned long long)frame_no, (unsigned long long)(frame_no - on_since));
+    }
+    return on && want;
 }
 /* GPU path: scaling filter number for gs_hw_show (also hands over sharpness and bloom). */
 static int gpu_filter(void) {
@@ -349,6 +422,8 @@ void video_present(void) {
     static s64 fast_until = -1;
     if (fast_until < 0) { const char *e = getenv("ROR_FAST_UNTIL"); fast_until = e ? (s64)strtoll(e, 0, 10) : 0; }
     int fast = fast_until > 0 && (s64)frame_no < fast_until;
+    cheat_run_speed();
+    int turbo = turbo_update(), turbo_hide = turbo && frame_no % TURBO_SHOW_EVERY != 0;
     int shot_now = have && post_shots && shot_every && frame_no % (u64)shot_every == 0 && frame_no >= shot_from(), posted = 0;
     if (want_window && !fast) {
         if (!win_open) {
@@ -381,7 +456,9 @@ void video_present(void) {
             pad_update(frame_no, pad_buttons, script_n == 0);
             int ow = sw, oh = sh;
             vwin_size(&ow, &oh);
-            if (gpu_swap && ow > 0 && oh > 0) {
+            if (turbo_hide) {
+                if (gpu_swap) gs_hw_show(0, 0, 0, 0, 0, 0, 0, 0, 64);      /* --load-turbo: this vblank is not shown */
+            } else if (gpu_swap && ow > 0 && oh > 0) {
                 /* The 4:3 rectangle, colour table and saturation are post.c's;
                  * scaling, sharpening and bloom are done by the present shaders (hw/present.frag). */
                 int rx, ry, rw, rh; static u8 lut[256];
@@ -454,8 +531,9 @@ void video_present(void) {
         rt_log("[video] %llu frames, %llu primitives drawn\n", (unsigned long long)frame_no, (unsigned long long)g_gs_prims);
         exit(0);
     }
-    perf_show_ns += plat_time_ns() - perf_in; perf_show_gpu += (&hw_stat_wait_ns ? hw_stat_wait_ns : 0) - perf_gw; perf_paced = !no_sync && !fast;
-    if (!no_sync && !fast) {                         /* pace to the field rate */
+    perf_show_ns += plat_time_ns() - perf_in; perf_show_gpu += (&hw_stat_wait_ns ? hw_stat_wait_ns : 0) - perf_gw; perf_paced = !no_sync && !fast && !turbo;
+    if (turbo) { pace_next = 0; gs_frameskip(0); }                  /* --load-turbo: no pacing; the clock restarts after it */
+    else if (!no_sync && !fast) {                    /* pace to the field rate */
         u64 now = plat_time_ns();
         if (!pace_next) pace_next = now;
         pace_next += VIDEO_FIELD_NS;

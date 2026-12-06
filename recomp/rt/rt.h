@@ -15,6 +15,7 @@ typedef struct {
     int ntsc;                 /* 1: NTSC, 59.94 fields per second, 262.5 lines; 0: PAL, 50, 312 */
     u32 fn_camera;            /* the camera builder (rt/wide.c) */
     u32 guard_band;           /* two floats: the guard band's x limits (rt/wide.c) */
+    u32 run_speed;            /* two floats: running speed, rested and tired (rt/video.c, --run-speed); 0 = unknown */
 } RorGame;
 extern const RorGame ror_game;
 
@@ -56,6 +57,8 @@ enum { DMAC_VIF0, DMAC_VIF1, DMAC_GIF, DMAC_FROM_IPU, DMAC_TO_IPU, DMAC_SIF0,
 extern int g_use_interp;
 extern int g_verbose;
 extern u64 g_now;                 /* virtual time in ticks */
+extern u64 g_cd_sectors;          /* sectors the game has read off the disc so far (rt/iop.c; --load-turbo) */
+extern u64 g_ipu_cmds;            /* MPEG decoder commands so far (rt/ipu.c): grows while a movie plays */
 extern const recomp_fn ror_fn_table[];
 
 /* main.c / support.c */

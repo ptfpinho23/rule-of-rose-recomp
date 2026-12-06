@@ -54,6 +54,7 @@ static void usage(const char *prog) {
         "          [--film-grain 0-100]   (the game's film grain; 100 = original, 0 = off)\n"
         "          [--texture-filter auto|original|smooth]   (GPU renderer: smooth filters distant textures; auto = smooth from --internal 2 on a discrete graphics card)\n"
         "          [--pad auto|off|xinput|playstation] [--pad-deadzone 0-90]   (gamepad; stick dead zone in percent, default 24)\n"
+        "          [--run-speed 1.0-3.0] [--load-turbo 0|1]   (cheats: Jennifer's running speed; full speed while the game loads)\n"
         "          [--no-window] [--no-sync] [--frames N] [--shots N] [--post-shots] [--script s] [--elf path] [--interp (alone: CPU interpreter)] [-v]\n", prog);
 }
 
@@ -65,6 +66,9 @@ int main(int argc, char **argv) {
     { int wide_set(const char *v); const char *w = plat_getenv("ROR_WIDE"); if (w && !wide_set(w)) fprintf(stderr, "ROR_WIDE: bad value %s\n", w); }
     {   void vi_set_mode(int mode); const char *m = plat_getenv("ROR_INTERP");       /* as --interp auto|inputs|pairs (the command line wins) */
         if (m) { if (!strcmp(m, "pairs")) vi_set_mode(0); else if (!strcmp(m, "inputs")) vi_set_mode(2); else if (!strcmp(m, "auto")) vi_set_mode(1); else fprintf(stderr, "ROR_INTERP: bad value %s\n", m); } }
+    {   const char *v;                        /* cheats, as --run-speed / --load-turbo (the command line wins) */
+        if ((v = plat_getenv("ROR_RUN_SPEED")) && !video_option("run-speed", v)) fprintf(stderr, "ROR_RUN_SPEED: bad value %s\n", v);
+        if ((v = plat_getenv("ROR_LOAD_TURBO")) && !video_option("load-turbo", v)) fprintf(stderr, "ROR_LOAD_TURBO: bad value %s\n", v); }
     const char *iso = plat_getenv("ROR_ISO");
     plat_exe_dir(exe_dir, sizeof exe_dir);
     for (int i = 1; i < argc; i++) {
@@ -102,6 +106,10 @@ int main(int argc, char **argv) {
             char *e; long n = strtol(argv[++i], &e, 10);
             if (!*argv[i] || *e || n < 0 || n > 100) { fprintf(stderr, "%s: bad value for --film-grain: %s\n", argv[0], argv[i]); usage(argv[0]); return 2; }
             { void gs_film_grain(int pct); gs_film_grain((int)n); }
+        }
+        else if ((!strcmp(argv[i], "--run-speed") || !strcmp(argv[i], "--load-turbo")) && i + 1 < argc) {     /* cheats (rt/video.c) */
+            if (!video_option(argv[i] + 2, argv[i + 1])) { fprintf(stderr, "%s: bad value for %s: %s\n", argv[0], argv[i], argv[i + 1]); usage(argv[0]); return 2; }
+            i++;
         }
         else if (!strcmp(argv[i], "--shots") && i + 1 < argc) shots = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
