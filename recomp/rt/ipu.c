@@ -443,11 +443,12 @@ u64 ipu_read(u32 a) {
     }
     return 0;
 }
+u64 g_ipu_cmds;
 void ipu_write(u32 a, u64 v) {
     switch (a) {
     case 0x10002000:
         { static u32 hist[16], hn; hist[hn++ & 15] = (u32)v; if (g_verbose > 2) rt_log("[ipu] cmd %u opt=%07x (inq=%u bp=%u)\n", (u32)v >> 28, (u32)v & 0x0FFFFFFF, inq, bp); }
-        pending_cmd = (u32)v; have_cmd = 1; busy = 1;
+        pending_cmd = (u32)v; have_cmd = 1; busy = 1; g_ipu_cmds++;
         resume();
         break;
     case 0x10002010:
