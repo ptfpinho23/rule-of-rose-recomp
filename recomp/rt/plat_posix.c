@@ -2,6 +2,7 @@
 #ifndef _WIN32
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
+#include <fcntl.h>
 #include <signal.h>
 #include <ucontext.h>
 #include <sys/mman.h>
@@ -170,6 +171,9 @@ int plat_stat(const char *path, PlatStat *st) {
 int plat_mkdir(const char *path) { return mkdir(path, 0755); }
 int plat_rmdir(const char *path) { return rmdir(path); }
 int plat_unlink(const char *path) { return unlink(path); }
+int plat_rename_noreplace(const char *from, const char *to) {
+    return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE);
+}
 PlatDir *plat_opendir(const char *path) { return (PlatDir *)opendir(path); }
 const char *plat_readdir(PlatDir *d) { struct dirent *de = readdir((DIR *)d); return de ? de->d_name : 0; }
 void plat_closedir(PlatDir *d) { closedir((DIR *)d); }

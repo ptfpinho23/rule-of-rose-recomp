@@ -67,6 +67,7 @@ int   plat_stat(const char *path, PlatStat *st);    /* 0 on success */
 int   plat_mkdir(const char *path);                 /* 0 on success */
 int   plat_rmdir(const char *path);
 int   plat_unlink(const char *path);
+int   plat_rename_noreplace(const char *from, const char *to);  /* fail if to already exists */
 typedef struct PlatDir PlatDir;
 PlatDir    *plat_opendir(const char *path);
 const char *plat_readdir(PlatDir *d);               /* next entry name (includes "." and ".." where the OS lists them), 0 at the end */

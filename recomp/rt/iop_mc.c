@@ -30,18 +30,48 @@ static void mkdirs(const char *path) {
     plat_mkdir(tmp);
 }
 /* Card path (absolute or relative to the current directory) -> host path.
- * ".." components are resolved inside the card; nothing escapes the root. */
-static void host_path(const char *name, char *out, size_t n) {
+ * ".." components are resolved inside the card. Returns zero on truncation. */
+static int host_path(const char *name, char *out, size_t n) {
     char full[1100], norm[1100] = "";
-    if (name[0] == '/') snprintf(full, sizeof full, "%s", name);
-    else snprintf(full, sizeof full, "%s/%s", curdir, name);
+    int len = name[0] == '/' ? snprintf(full, sizeof full, "%s", name)
+                             : snprintf(full, sizeof full, "%s/%s", curdir, name);
     for (char *tok = strtok(full, "/"); tok; tok = strtok(0, "/")) {
         if (!strcmp(tok, ".")) continue;
         if (!strcmp(tok, "..")) { char *s = strrchr(norm, '/'); if (s) *s = 0; continue; }
         strncat(norm, "/", sizeof norm - strlen(norm) - 1);
         strncat(norm, tok, sizeof norm - strlen(norm) - 1);
     }
-    snprintf(out, n, "%s%s", mc_root(), norm);
+    int written = snprintf(out, n, "%s%s", mc_root(), norm);
+    return (size_t)len < sizeof full && (size_t)written < n;
+}
+/* Main RAM and its mirrors in mem_init. Check the entire RPC buffer before using it. */
+static int mc_buffer(u32 addr, u32 size) {
+    u32 bank = addr >> 28;
+    return addr && (bank == 0 || bank == 2 || bank == 3 || bank == 8 || bank == 10)
+        && (addr & 0x0FFFFFFFu) <= RAM_SIZE - size;
+}
+/* sceMcRename sends a SetFileInfo with a new leaf in sceMcTblGetDir.EntryName.
+ * The game renames the slot twice, first for writing, then for Load Game. */
+static s32 mc_rename(const u8 *a, u32 size) {
+    if (size <= 20 || !memchr(a + 20, 0, size < 0x414 ? size - 20 : 1024)) return MC_DENIED;
+    const char *name = (const char *)a + 20;
+    u32 table = rd32(a + 16);
+    if (!mc_buffer(table, 64)) return MC_DENIED;
+    const char *leaf = gptr(table + 32);
+    if (!memchr(leaf, 0, 32) || !*leaf || !strcmp(leaf, ".") || !strcmp(leaf, "..") ||
+        strpbrk(leaf, "/\\:")) return MC_DENIED;
+
+    char from[1200], to[1200];
+    if (!host_path(name, from, sizeof from)) return MC_DENIED;
+    const char *relative = from + strlen(mc_root());
+    const char *slash = strrchr(relative, '/');
+    if (!slash || strpbrk(relative, "\\:")) return MC_DENIED;
+    int len = snprintf(to, sizeof to, "%.*s%s", (int)(slash + 1 - from), from, leaf);
+    if ((size_t)len >= sizeof to) return MC_DENIED;
+    PlatStat st;
+    if (plat_stat(from, &st) != 0) return MC_NOENT;
+    if (st.is_dir || plat_rename_noreplace(from, to) != 0) return MC_DENIED;
+    return MC_OK;
 }
 static int glob_match(const char *p, const char *s) {
     if (!*p) return !*s;
@@ -71,13 +101,23 @@ void mc_call(RpcCall *rc) {
         wr32(rc->recv, 0); wr32(rc->recv + 4, 0x0220); wr32(rc->recv + 8, 0x0220);
         return;
     }
+    if ((rc->fno == 0x01 && rc->send_size < 32) || (rc->fno == 0x0E && rc->send_size < 12)) {
+        wr32(rc->recv, (u32)MC_DENIED);
+        return;
+    }
     int name_form = (rc->fno == 0x02 || rc->fno == 0x0C || rc->fno == 0x0D || rc->fno == 0x0E || rc->fno == 0x0F);
     u32 port = rd32(a + (name_form ? 0 : 4));
     if (getenv("ROR_NO_MC")) port = 1;           /* test switch: behave as if no card is inserted */
-    if (rc->fno == 0x01) {                       /* sceMcGetInfo: { type, free, format } -> *param */
+    if (rc->fno == 0x01) {                       /* sceMcGetInfo */
         u32 param = rd32(a + 28);
-        if (port != 0) { if (param) { p32(param, 0); p32(param + 4, 0); p32(param + 8, 0); } wr32(rc->recv, (u32)-10); return; }
-        if (param) { p32(param, 2); p32(param + 4, MC_FREE_CLUSTERS); p32(param + 8, 1); }
+        if (param) {
+            /* Both editions read the formatted word at +0x90 in the extended reply. */
+            if (!mc_buffer(param, 0x94)) { wr32(rc->recv, (u32)MC_DENIED); return; }
+            p32(param, port ? 0 : 2);
+            p32(param + 4, port ? 0 : MC_FREE_CLUSTERS);
+            p32(param + 0x90, port ? 0 : 1);
+        }
+        if (port != 0) { wr32(rc->recv, (u32)-10); return; }
         res = announced ? MC_OK : MC_CHANGED; announced = 1;
         wr32(rc->recv, (u32)res);
         return;
@@ -165,7 +205,9 @@ void mc_call(RpcCall *rc) {
         res = n;
         break;
     }
-    case 0x0E: res = MC_OK; break;               /* set file info (attributes/times): nothing to store */
+    case 0x0E:                                   /* set file info; attributes/times are ignored */
+        if (rd32(a + 8) & 0x10) res = mc_rename(a, rc->send_size);
+        break;
     case 0x0F: {                                 /* delete */
         host_path((const char *)a + 20, hp, sizeof hp);
         PlatStat st;
